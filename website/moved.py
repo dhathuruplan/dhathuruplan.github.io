@@ -1,0 +1,46 @@
+"""Makes the small page that stays at the OLD address after the site has moved.
+It sends every visitor to the new address: the invite or organiser link they opened, plus the trips kept on their phone.
+Use: python3 moved.py <new address, ending in /> <output folder>"""
+import base64, hashlib, json, sys
+from pathlib import Path
+from urllib.parse import urlsplit
+new, out = sys.argv[1], Path(sys.argv[2])
+if not new.endswith('/'): raise SystemExit('the new address must end in /')
+site = '{0.scheme}://{0.netloc}'.format(urlsplit(new))
+js = 'const NEW=' + json.dumps(new) + ''';
+const KEY='dhathuru-proto-2',$=i=>document.getElementById(i),read=k=>{try{return JSON.parse(localStorage.getItem(k))}catch{return null}},get=k=>{try{return localStorage.getItem(k)||''}catch{return ''}};
+// Links have limited room, so a photo that must travel is made smaller. Photos of shared trips come from the shared copy instead.
+const small=src=>new Promise(done=>{const m=new Image();m.onload=()=>{const c=document.createElement('canvas'),q=Math.min(1,480/m.width);c.width=m.width*q;c.height=m.height*q;c.getContext('2d').drawImage(m,0,0,c.width,c.height);done(c.toDataURL('image/jpeg',.6))};m.onerror=()=>done('');m.src=src});
+const pack=async o=>{const z=new Blob([JSON.stringify(o)]).stream().pipeThrough(new CompressionStream('gzip')),b=new Uint8Array(await new Response(z).arrayBuffer());let s='';for(const x of b)s+=String.fromCharCode(x);return btoa(s).replace(/\\+/g,'-').replace(/\\//g,'_').replace(/=+$/,'')};
+async function saved(){
+ const R=read(KEY),N=read(KEY+'-net')||{};if(R?.v!==3||!Array.isArray(R.trips))return '';
+ const list=[];let marked=false;
+ for(const t of R.trips){if(!t?.custom)continue;const n=t.code&&N[t.code]||null,base=n?.base,shared=n&&!n.gone&&base;
+  if(!t.code&&!t.mid){t.mid=[...crypto.getRandomValues(new Uint8Array(16))].map(x=>x.toString(16).padStart(2,'0')).join('');marked=true}
+  let photo=t.photo||'';if(shared&&photo===(base.photo||''))photo='';if(photo.length>60000)photo=await small(photo);
+  list.push({t:{...t,photo,draft:{}},n:n&&{key:n.key||'',gone:!!n.gone,base:base?{...base,photo:shared?'':photo}:null}})}
+ if(marked)try{localStorage.setItem(KEY,JSON.stringify(R))}catch{}
+ return list.length?pack({list,lang:get('dhathuru-lang'),font:get('dhathuru-font')}):''}
+async function go(){
+ $('msg').textContent='Opening the new address...';$('again').hidden=true;
+ const link=/^#[tm]=[0-9a-f.]+$/.test(location.hash)?location.hash.slice(1):'';
+ // Leave only when the new address answers, so nobody lands on an error page
+ try{const r=await fetch(NEW,{cache:'no-store',signal:AbortSignal.timeout(15000)});if(!r.ok)throw 0}catch{$('msg').textContent='The new address could not be opened. Check your internet and try again. Your trips are safe on this phone.';$('again').hidden=false;return}
+ let mv='';try{mv=await saved()}catch{}
+ if(!mv&&(read(KEY)?.trips||[]).some(t=>t?.custom)){$('msg').innerHTML='Your trips could not be moved from this phone. Please update your browser, then open this page again.';$('again').hidden=false;return}
+ location.replace(NEW+(mv?'#mv='+mv+(link?'&'+link:''):link?'#'+link:''))}
+$('again').onclick=go;go();
+if('serviceWorker'in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+'''
+digest = base64.b64encode(hashlib.sha256(js.encode()).digest()).decode()
+csp = f"default-src 'none'; script-src 'sha256-{digest}'; style-src 'unsafe-inline'; img-src 'self' data:; connect-src {site}; worker-src 'self'; base-uri 'none'; form-action 'none'"
+out.mkdir(parents=True, exist_ok=True)
+(out / 'index.html').write_text(f'''<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="{csp}"><meta name="referrer" content="no-referrer"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Dhathuru Plan</title>
+<meta name="description" content="Plan island trips and picnics together with family and friends."><meta property="og:title" content="Dhathuru Plan"><meta property="og:description" content="Plan island trips and picnics together with family and friends."><link rel="icon" href="icon.png">
+<style>body{{margin:0;min-height:100vh;display:grid;place-content:center;justify-items:center;padding:24px;box-sizing:border-box;text-align:center;background:#f2f3f8;color:#1b1c22;font:17px/1.5 -apple-system,system-ui,sans-serif}}p{{max-width:30ch}}a{{color:#0b6e6e}}button{{font:inherit;font-weight:600;border:0;border-radius:24px;padding:12px 28px;background:#0b6e6e;color:#fff}}[hidden]{{display:none}}</style></head><body>
+<h1>Dhathuru Plan has moved</h1><p id="msg" role="status">Opening the new address...</p><button id="again" hidden>Try again</button><p><a href="{new}">{new.removeprefix('https://').rstrip('/')}</a></p><noscript><p>Open the address above.</p></noscript>
+<script>{js}</script></body></html>''')
+(out / 'sw.js').write_text('''// The site has moved: throw away the old saved copy and stop.
+addEventListener('install',()=>skipWaiting());
+addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x.startsWith('dhathuru-')).map(x=>caches.delete(x)))).then(()=>registration.unregister())));
+''')
